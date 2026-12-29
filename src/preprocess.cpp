@@ -1,4 +1,6 @@
 #include "preprocess.h"
+#include <cmath>
+#include <limits>
 
 #include <pcl/common/common.h>
 
@@ -85,11 +87,67 @@ void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, Po
       mid360_handler(msg);
       break;
 
+    case RSAIRY:
+      robosense_handler(msg);
+      break;
+
     default:
       default_handler(msg);
       break;
   }
   *pcl_out = pl_surf;
+}
+
+// RoboSense (Airy) handler.
+// rslidar_sdk publishes an absolute per-point 'timestamp' (double, seconds), while FAST-LIO
+// expects each point's offset from the start of the scan in point.curvature (ms).
+// We take the earliest timestamp in the scan as time zero. This matches the header stamp
+// when rslidar_sdk is configured with ts_first_point: true.
+// Feature extraction is not supported here (the Airy's dome scan pattern does not fit the
+// ring-based edge/plane extraction); keep feature_extract_enable: false.
+void Preprocess::robosense_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg)
+{
+  pl_surf.clear();
+  pl_corn.clear();
+  pl_full.clear();
+
+  pcl::PointCloud<robosense_ros::Point> pl_orig;
+  pcl::fromROSMsg(*msg, pl_orig);
+  const int plsize = pl_orig.points.size();
+  if (plsize == 0)
+    return;
+  pl_surf.reserve(plsize / point_filter_num + 1);
+
+  double t_first = std::numeric_limits<double>::max();
+  for (const auto &p : pl_orig.points)
+  {
+    if (std::isfinite(p.timestamp) && p.timestamp > 0.0 && p.timestamp < t_first)
+      t_first = p.timestamp;
+  }
+  given_offset_time = (t_first != std::numeric_limits<double>::max());
+  if (!given_offset_time)
+    return;  // no valid per-point times: cannot de-skew, drop the scan
+
+  const double blind_sq = blind * blind;
+  for (int i = 0; i < plsize; i += point_filter_num)
+  {
+    const auto &p = pl_orig.points[i];
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(p.timestamp))
+      continue;
+    if (p.x * p.x + p.y * p.y + p.z * p.z <= blind_sq)
+      continue;
+
+    PointType added_pt;
+    added_pt.x = p.x;
+    added_pt.y = p.y;
+    added_pt.z = p.z;
+    added_pt.intensity = p.intensity;
+    added_pt.normal_x = 0;
+    added_pt.normal_y = 0;
+    added_pt.normal_z = 0;
+    added_pt.curvature = (p.timestamp - t_first) * time_unit_scale;  // offset in ms
+    pl_surf.points.push_back(added_pt);
+  }
 }
 
 void Preprocess::avia_handler(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg)

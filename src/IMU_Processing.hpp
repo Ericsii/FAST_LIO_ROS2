@@ -190,8 +190,16 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 
     N ++;
   }
   state_ikfom init_state = kf_state.get_x();
-  init_state.grav = S2(- mean_acc / mean_acc.norm() * G_m_s2);
+
+  //REPLACED BY JIAXU ZHAO, 20261205
+  // init_state.grav = S2(- mean_acc / mean_acc.norm() * G_m_s2);
   
+  // Level the map at startup: rotate the IMU so the measured "up" direction
+  // (average specific force while stationary) becomes world +z.
+  const V3D up_imu = mean_acc.normalized();
+  init_state.rot  = SO3(Eigen::Quaterniond::FromTwoVectors(up_imu, V3D(0, 0, 1)));
+  init_state.grav = S2(V3D(0, 0, -G_m_s2));
+
   //state_inout.rot = Eye3d; // Exp(mean_acc.cross(V3D(0, 0, -1 / scale_gravity)));
   init_state.bg  = mean_gyr;
   init_state.offset_T_L_I = Lidar_T_wrt_IMU;
